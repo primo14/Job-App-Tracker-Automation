@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from job_tracker import tracker
+import pytest
+
+from job_tracker import choices, tracker
 from job_tracker.ai_extractor import JobRow
 
 
@@ -69,15 +71,72 @@ def test_build_row_does_not_overwrite_with_empty_value(mock_scraper, mock_ai):
 
 @patch("job_tracker.tracker.ai_extractor")
 @patch("job_tracker.tracker.scraper")
-def test_build_row_skips_property_with_extra_colon(mock_scraper, mock_ai):
+def test_build_row_keeps_values_containing_colons(mock_scraper, mock_ai):
     mock_scraper.get_page_text.return_value = "text"
     mock_ai.extract_job_details.return_value = _fake_job_row()
 
-    # "notes" split on ":" yields 3 parts here, so create_row's
-    # `len(key_value) == 2` check silently drops the override
+    # Only the first colon separates the key, so the time in the note survives
     row = tracker.build_row("https://example.com/job/1", ["notes:call at 3:00pm"])
 
-    assert row["notes"] == ""
+    assert row["notes"] == "call at 3:00pm"
+
+
+@patch("job_tracker.tracker.ai_extractor")
+@patch("job_tracker.tracker.scraper")
+def test_build_row_fixes_option_spelling(mock_scraper, mock_ai):
+    mock_scraper.get_page_text.return_value = "text"
+    mock_ai.extract_job_details.return_value = JobRow(role="Engineer", company_name="Acme", type="full time", location="NYC")
+
+    row = tracker.build_row("https://example.com/job/1", ["status:applied", "priority:HIGH", "job-site:newgrad-jobs"])
+
+    assert row["type"] == "Full-time"
+    assert row["status"] == "Applied"
+    assert row["priority"] == "High"
+    assert row["job-site"] == "NewGrad-jobs"
+
+
+@patch("job_tracker.tracker.ai_extractor")
+@patch("job_tracker.tracker.scraper")
+def test_build_row_rejects_unknown_status(mock_scraper, mock_ai):
+    mock_scraper.get_page_text.return_value = "text"
+    mock_ai.extract_job_details.return_value = _fake_job_row()
+
+    with pytest.raises(choices.InvalidChoice, match="Status 'Applyed' isn't one of: Not started, Applied"):
+        tracker.build_row("https://example.com/job/1", ["status:Applyed"])
+
+
+@patch("job_tracker.tracker.ai_extractor")
+@patch("job_tracker.tracker.scraper")
+def test_build_row_leaves_unknown_ai_type_unset(mock_scraper, mock_ai):
+    mock_scraper.get_page_text.return_value = "text"
+    mock_ai.extract_job_details.return_value = JobRow(role="Engineer", company_name="Acme", type="Freelance-ish", location="NYC")
+
+    row = tracker.build_row("https://example.com/job/1", [])
+
+    assert row["type"] == ""
+
+
+@patch("job_tracker.tracker.ai_extractor")
+@patch("job_tracker.tracker.scraper")
+def test_build_row_guesses_job_site_and_strips_tracking(mock_scraper, mock_ai):
+    mock_scraper.get_page_text.return_value = "text"
+    mock_ai.extract_job_details.return_value = _fake_job_row()
+
+    row = tracker.build_row("https://www.indeed.com/viewjob?jk=abc123&utm_source=email", [])
+
+    assert row["job-site"] == "Indeed"
+    assert row["application-link"] == "https://www.indeed.com/viewjob?jk=abc123"
+
+
+@patch("job_tracker.tracker.ai_extractor")
+@patch("job_tracker.tracker.scraper")
+def test_build_row_job_site_unset_for_unknown_sites(mock_scraper, mock_ai):
+    mock_scraper.get_page_text.return_value = "text"
+    mock_ai.extract_job_details.return_value = _fake_job_row()
+
+    row = tracker.build_row("https://boards.greenhouse.io/acme/jobs/1", [])
+
+    assert row["job-site"] is None
 
 
 @patch("job_tracker.tracker.scraper")
@@ -138,6 +197,17 @@ def test_add_application_skips_when_url_already_tracked(mock_build_row, mock_not
 
     mock_build_row.assert_not_called()
     mock_notion.create_page.assert_not_called()
+
+
+@patch("job_tracker.tracker.notion_client")
+@patch("job_tracker.tracker.build_row")
+def test_add_application_checks_url_with_and_without_tracking(mock_build_row, mock_notion):
+    mock_notion.find_by_url.return_value = [{"id": "existing-page"}]
+
+    tracker.add_application("https://jobs.gem.com/acme/abc?jr_id=123", [])
+
+    mock_notion.find_by_url.assert_called_once_with("https://jobs.gem.com/acme/abc?jr_id=123", "https://jobs.gem.com/acme/abc")
+    mock_build_row.assert_not_called()
 
 
 @patch("job_tracker.tracker.notion_client")

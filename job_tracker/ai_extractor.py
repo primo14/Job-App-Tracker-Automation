@@ -1,7 +1,14 @@
+from functools import lru_cache
+
 from openai import OpenAI
 from pydantic import BaseModel
 
-client = OpenAI()
+
+@lru_cache(maxsize=None)
+def get_client():
+    # Created on first use rather than at import, so commands that don't need OpenAI
+    # (like --list) work without an OpenAI key, and a missing key gets a clear message
+    return OpenAI()
 
 
 class JobRow(BaseModel):
@@ -20,7 +27,7 @@ SYSTEM_PROMPT = (
 
 
 def extract_job_details(text):
-    completion = client.beta.chat.completions.parse(
+    completion = get_client().beta.chat.completions.parse(
         model="gpt-4o-mini",
         temperature=0.5,
         top_p=0.7,

@@ -22,7 +22,7 @@ Make sure you reflect any changes to your database in the code!
 ## Prerequisites
 
 - Python 3.9 or higher
-- Google Chrome, Chromium, or Brave installed (ChromeDriver itself is downloaded and managed automatically)
+- Google Chrome, Chromium, or Brave installed (the matching ChromeDriver is downloaded automatically)
 - Notion API key
 - Notion database ID
 - OpenAI API key
@@ -36,20 +36,16 @@ Make sure you reflect any changes to your database in the code!
     cd Job-App-Tracker-Automation
     ```
     
-2. Create and activate a virtual environment:
-   
+2. Create a virtual environment and install the project. This also creates the `add-job` command:
+
    ```sh
-   python3 -m venv venv
-   source venv/bin/activate
-   ```
-   
-3. Install the required packages:
-
-    ```sh
+   python3 -m venv .venv
+   source .venv/bin/activate
    pip install -r requirements.txt
+   pip install -e .
    ```
 
-4. Create a .env file in the project directory (copy `.env.example` as a starting point) and fill in your keys:
+3. Create a .env file in the project directory (copy `.env.example` as a starting point) and fill in your keys:
 
     ```sh
    cp .env.example .env
@@ -61,67 +57,85 @@ Make sure you reflect any changes to your database in the code!
    Database_Id="your_notion_database_id"
    ```
 
-   `Browser_Executable_Path` is optional — only set it if you want Selenium to use a
-   non-default browser (e.g. Brave instead of a standard Chrome install):
+   `Browser_Executable_Path` is optional. Set it if you don't have Google Chrome installed
+   or want to use another Chromium-based browser, e.g. on a Mac with Brave:
 
     ```sh
-   Browser_Executable_Path="/path/to/chrome-or-chromium-binary"
+   Browser_Executable_Path="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
    ```
 
-5. (Optional) The `add-job` script lets you run the tracker as a plain shell command
-   from anywhere, instead of `cd`-ing into this repo and running `python3 main.py`
-   each time. It hardcodes two absolute paths that need to point at wherever you
-   cloned this repo — open `add-job` and update both:
+   Selenium downloads the ChromeDriver version that matches your browser automatically.
+   The `.env` file is always read from the project folder, so `add-job` works from any directory.
 
-    ```sh
-    source /path/to/Job-App-Tracker-Automation/venv/bin/activate
-    python3 /path/to/Job-App-Tracker-Automation/main.py ...
-    ```
+4. (Optional) Make `add-job` available in every terminal without activating the virtual environment,
+   by linking it into a folder on your `$PATH`:
 
-6. Add the `add-job` script to your `$PATH`:
-
-   **Option 1: add this repo's directory to `$PATH`**
    ```sh
-   echo 'export PATH="$PATH:/path/to/Job-App-Tracker-Automation"' >> ~/.bashrc
-   source ~/.bashrc
+   mkdir -p ~/.local/bin
+   ln -sf "$PWD/.venv/bin/add-job" ~/.local/bin/add-job
    ```
 
-   **Option 2: move `add-job` into a directory already on your `$PATH`**
+   If `~/.local/bin` isn't on your `$PATH` yet, add it (use `~/.bashrc` instead on Linux with bash):
+
    ```sh
-   sudo mv /path/to/Job-App-Tracker-Automation/add-job /usr/local/bin/add-job
-   sudo chmod +x /usr/local/bin/add-job
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+   source ~/.zshrc
    ```
+
+## Adding jobs from the browser
+
+The [Job App Autofill](../job-app-autofill) browser extension can add the job you're looking at, using the
+page already open in your browser (no Selenium). Its popup has a **Track this job** button, which saves the
+job as Applied, and an **Add to my job tracker when filling** option, which saves it as In progress when you
+click **Fill this page**. Clicking **Track this job** later moves an In progress job to Applied. Duplicates
+are skipped either way.
+
+To connect them, open the extension's popup. It shows a command with the extension's ID; run it from this folder:
+
+```sh
+.venv/bin/add-job --connect-browser <extension-id>
+```
+
+This registers the tracker with each Chromium-based browser for your user (Chrome, Chromium, Brave, Edge).
+The browser then starts `.venv/bin/job-tracker-host` when the extension needs it. Your keys stay in `.env`.
+Run the command again if you move this folder or recreate `.venv`.
+
+**On a Mac, if this folder is in Desktop, Documents or Downloads:** macOS stops programs your browser
+starts from reading those folders until you allow it, and the popup reports that the tracker didn't answer.
+Allow it when macOS asks, or in **System Settings > Privacy & Security > Files and Folders** (the entry may be
+your browser or Python). Moving this folder elsewhere, e.g. `~/Projects`, avoids this.
 
 ## Usage
 
-Run directly with Python:
-
 ```sh
-python3 main.py <application-url> ["PropName:PropValue" ...]
+add-job <application-url> [-s status] [-r role] [-l location] [-p priority] [-t type] [-j job-site] [-n notes]
 ```
 
-OR, if you've added `add-job` to your `$PATH`:
-
-Use ```add-job``` command followed by parameters
-
-#### Syntax
+Examples:
 
 ```sh
-example: add-job -a [url] [-s status] [-r role] [-l location] [-p priority] [-t type] [-j job-site] [-n notes]
-
-Options
--h Help.
--a Add a new job application. Required parameter.
--s Add the status of the job application. Options are: 'Not started', 'Applied', 'In progress', 'Responded', 'Rejected', 'Dropped', 'Interviewing Stage'.
--r Add the role of the job application.
--l Add the location of the job application.
--p Add the priority of the job application. Options are: 'High', 'Normal', 'Low'.
--j Add the job site where the job application was found. Options are: 'Indeed', 'NewGrad-jobs', 'Otta', 'Handshake', 'Google Jobs'.
--t Add the type of the job application. Options are: 'Internship', 'Contract', 'Part-time', 'Full-time'.
--n Add notes to the job application.
+add-job https://boards.greenhouse.io/acme/jobs/123
+add-job https://jobs.lever.co/acme/abc -s "Not started" -p High -n "Referred by Sam, call at 3:00pm"
 ```
 
-If a URL you already added is submitted again, it's skipped instead of creating a duplicate entry.
+`python3 main.py ...` takes the same arguments if you haven't installed the command. The older
+`add-job -a <url>` form and `"PropName:PropValue"` arguments still work.
+
+| Option | Meaning |
+|---|---|
+| `-s` | Status: `Not started`, `Applied` (default), `In progress`, `Responded`, `Rejected`, `Dropped`, `Interviewing Stage` |
+| `-p` | Priority: `High`, `Normal` (default), `Low` |
+| `-t` | Type: `Internship`, `Contract`, `Part-time`, `Full-time` (normally read from the job page) |
+| `-r`, `-l` | Role and location (normally read from the job page) |
+| `-j` | Job site, e.g. `Indeed`, `NewGrad-jobs`, `Otta`, `Handshake`, `Google Jobs`. Guessed from the URL for those sites; otherwise left empty |
+| `-n` | Notes |
+
+Status, priority and type are checked before anything is sent to Notion. Capitalization and
+spacing don't matter (`-s applied`, `-t "full time"`), and a typo gets a message listing the valid options.
+If your Notion database uses different options, update them in `job_tracker/choices.py`.
+
+Duplicates are skipped: a URL is recognized as already tracked even if it differs only in
+tracking parameters such as `utm_source` or `jr_id`. Links are saved without those parameters.
 
 #### Summary view
 
@@ -129,6 +143,6 @@ Print a status breakdown of everything in the tracker, and flag "Applied" applic
 that haven't had a status update in a while (14 days by default):
 
 ```sh
-python3 main.py --list
-python3 main.py --list --stale-after 7
+add-job --list
+add-job --list --stale-after 7
 ```

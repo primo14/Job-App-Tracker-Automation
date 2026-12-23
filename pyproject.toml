@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "job-app-tracker"
+version = "0.2.0"
+description = "Track job applications in Notion from the command line."
+readme = "README.md"
+requires-python = ">=3.9"
+# Exact tested versions are pinned in requirements.txt
+dependencies = [
+    "beautifulsoup4",
+    "openai",
+    "pydantic",
+    "python-dotenv",
+    "requests",
+    "selenium>=4.11",
+]
+
+[project.scripts]
+add-job = "job_tracker.cli:main"
+job-tracker-host = "job_tracker.native_host:main"
+
+[tool.setuptools]
+packages = ["job_tracker"]

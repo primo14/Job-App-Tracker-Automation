@@ -1,16 +1,18 @@
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import ai_extractor, notion_client, scraper
+from . import ai_extractor, choices, notion_client, scraper
 
+# Starting values for a new row. Role, company, type and location come from the job page;
+# job site comes from -j or the URL, and is left unset if neither says.
 DEFAULT_ROW = {
-    "role": "Software Engineer",
-    "company_name": "Google",
+    "role": "",
+    "company_name": "",
     "priority": "Normal",
-    "type": "Full-time",
-    "application-link": "https://www.google.com",
-    "location": "Mountain View, CA",
-    "job-site": "NewGrad-Jobs",
+    "type": "",
+    "application-link": "",
+    "location": "",
+    "job-site": None,
     "notes": "",
     "status": "Applied",
 }
@@ -18,12 +20,15 @@ DEFAULT_ROW = {
 STALE_AFTER_DAYS_DEFAULT = 14
 
 
-def build_row(url, properties):
+def build_row(url, properties, text=None):
+    """A Notion row for the job at `url`. Reads the page with Selenium unless its text is given
+    (the browser extension sends the text of the page you're on)."""
     row = dict(DEFAULT_ROW)
     row["date"] = datetime.now().astimezone(timezone.utc).isoformat()
-    row["application-link"] = url
+    row["application-link"] = choices.normalize_url(url)
 
-    text = scraper.get_page_text(url)
+    if text is None:
+        text = scraper.get_page_text(url)
     if text == "Access Denied":
         return None
 
@@ -33,24 +38,40 @@ def build_row(url, properties):
         return None
 
     row["role"] = ai_query_response.role
-    row["type"] = ai_query_response.type
+    # The AI may write "Full time" or "full-time"; anything that isn't a known type is left unset
+    row["type"] = choices.match_choice(ai_query_response.type, choices.TYPES) or ""
     row["location"] = ai_query_response.location
     row["company_name"] = ai_query_response.company_name
+    row["job-site"] = choices.guess_job_site(url)
 
     for part in properties:
-        key_value = part.split(":")
-        if len(key_value) == 2:
-            key, value = key_value
-            if key in row:
-                row[key] = value if value != "" else row[key]
+        # Split on the first colon only, so values like "notes:call at 3:00pm" are kept whole
+        key, sep, value = part.partition(":")
+        if sep and key in row and value != "":
+            row[key] = value
 
+    validate_row(row)
     return row
+
+
+def validate_row(row):
+    """Checks option values against the Notion database's options, fixing case and spacing.
+
+    Raises choices.InvalidChoice for a status, priority or type Notion would reject. Job sites
+    not in the list are allowed (Notion adds them as new options) but known ones get their exact spelling.
+    """
+    row["status"] = choices.require_choice(row["status"], choices.STATUSES, "Status")
+    row["priority"] = choices.require_choice(row["priority"], choices.PRIORITIES, "Priority")
+    if row["type"]:
+        row["type"] = choices.require_choice(row["type"], choices.TYPES, "Type")
+    if row["job-site"]:
+        row["job-site"] = choices.match_choice(row["job-site"], choices.JOB_SITES) or row["job-site"]
 
 
 def add_application(url, properties):
     if url == "":
         return
-    existing = notion_client.find_by_url(url)
+    existing = notion_client.find_by_url(url, choices.normalize_url(url))
     if existing:
         print(f"Skipping — {len(existing)} existing application(s) already tracked for this URL.")
         return
@@ -58,6 +79,36 @@ def add_application(url, properties):
     if row is None:
         return
     notion_client.create_page(row)
+
+
+# Statuses that mean "not sent yet": tracking the job as Applied moves it forward from these
+NOT_YET_APPLIED = {"Not started", "In progress"}
+
+
+def track_from_browser(url, text, status="Applied"):
+    """Adds the job the browser extension is showing, or reports that it's already tracked.
+
+    Returns a dict for the extension: result is "added", "updated" (an existing "In progress" job
+    moved to Applied) or "duplicate", plus the role, company, status and Notion page link.
+    """
+    status = choices.require_choice(status, choices.STATUSES, "Status")
+    existing = notion_client.find_by_url(url, choices.normalize_url(url))
+    if existing:
+        page = existing[0]
+        current = notion_client.parse_page(page)
+        result = {"role": current["role"], "company": current["company_name"], "status": current["status"],
+                  "notionUrl": page.get("url")}
+        if status == "Applied" and current["status"] in NOT_YET_APPLIED:
+            notion_client.update_status(page["id"], "Applied", datetime.now(timezone.utc).isoformat())
+            return {**result, "result": "updated", "status": "Applied"}
+        return {**result, "result": "duplicate"}
+
+    row = build_row(url, [f"status:{status}"], text=text)
+    if row is None:
+        raise ValueError("Couldn't read the job details from this page.")
+    page = notion_client.create_page(row)
+    return {"result": "added", "role": row["role"], "company": row["company_name"], "status": row["status"],
+            "notionUrl": (page or {}).get("url")}
 
 
 def _is_stale(application, stale_after_days):
